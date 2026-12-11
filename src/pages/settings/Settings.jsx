@@ -83,6 +83,10 @@ export default function Settings() {
   const [pwSuccess, setPwSuccess] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
 const [showCurrent, setShowCurrent] = useState(false);
+  // null = still checking. false = account has no password yet (signed up
+  // with "Continue with Google"), so the Security modal shows "Set password"
+  // without the current-password field instead of "Change password".
+  const [hasPassword, setHasPassword] = useState(null);
 
   // ── Forgot current password, from inside Settings itself ────────────
   // (the actual request/verify flow now lives in the shared
@@ -191,6 +195,7 @@ const [showCurrent, setShowCurrent] = useState(false);
     }
 
     setEmail(user.email);
+    checkHasPassword(user);
 
     const { data } = await supabase
       .from("users")
@@ -201,10 +206,56 @@ const [showCurrent, setShowCurrent] = useState(false);
     setRole(data?.role);
   };
 
+  // Asks the database whether this login has a password (see
+  // has_password.sql). Google-only accounts return false. If the function
+  // hasn't been created yet, fall back to the providers list on the session.
+  const checkHasPassword = async (user) => {
+    const { data, error } = await supabase.rpc("has_password");
+    if (!error && typeof data === "boolean") {
+      setHasPassword(data);
+      return;
+    }
+    const providers = user?.app_metadata?.providers || [];
+    const identities = (user?.identities || []).map((i) => i.provider);
+    setHasPassword(providers.includes("email") || identities.includes("email"));
+  };
+
   const changePassword = async () => {
   setPwError("");
   setPwSuccess(false);
 
+  // ── Set mode: Google-only account adding its first password ──
+  if (!hasPassword) {
+    if (!newPassword.trim() || !confirmPassword.trim()) {
+      setPwError("Please fill in both fields.");
+      return;
+    }
+    if (!PASSWORD_REGEX.test(newPassword)) {
+      setPwError("Password must be at least 6 characters and include an uppercase letter, a lowercase letter, and a number.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError("Passwords don't match.");
+      return;
+    }
+
+    setSaving(true);
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) {
+      setPwError(error.message);
+      setSaving(false);
+      return;
+    }
+
+    setPwSuccess(true);
+    setHasPassword(true);
+    setNewPassword("");
+    setConfirmPassword("");
+    setSaving(false);
+    return;
+  }
+
+  // ── Change mode: account already has a password ──
   if (!currentPassword.trim() || !newPassword.trim() || !confirmPassword.trim()) {
     setPwError("Please fill in all three fields.");
     return;
@@ -320,13 +371,17 @@ const [showCurrent, setShowCurrent] = useState(false);
   };
 
   const passwordValid = PASSWORD_REGEX.test(newPassword);
-  const formValid =
-  currentPassword &&
-  newPassword &&
-  confirmPassword &&
-  passwordValid &&
-  newPassword === confirmPassword &&
-  currentPassword !== newPassword;
+  const formValid = hasPassword
+    ? currentPassword &&
+      newPassword &&
+      confirmPassword &&
+      passwordValid &&
+      newPassword === confirmPassword &&
+      currentPassword !== newPassword
+    : newPassword &&
+      confirmPassword &&
+      passwordValid &&
+      newPassword === confirmPassword;
 
   return (
     <div className={`page-shell ${styles.page}`}>
@@ -358,7 +413,7 @@ const [showCurrent, setShowCurrent] = useState(false);
           tone="teal"
           icon={TILE_ICONS.security}
           title="Security"
-          description="Change your password"
+          description={hasPassword === false ? "Set a password for email login" : "Change your password"}
           onClick={() => setOpenModal("security")}
         />
         {role === "Coordinator" && (
@@ -409,9 +464,18 @@ const [showCurrent, setShowCurrent] = useState(false);
         title="Security"
         size="md"
       >
-        <p className={styles.modalSubtitle}>Change your password.</p>
+        {hasPassword === null ? (
+          <SkeletonText lines={3} />
+        ) : (
+        <>
+        <p className={styles.modalSubtitle}>
+          {hasPassword
+            ? "Change your password."
+            : "You signed in with Google, so this account doesn't have a password yet. Set one to also log in with your email and password. Google sign-in will keep working."}
+        </p>
 
         <div className={styles.passwordSection}>
+          {hasPassword && (
           <Field label="Current password">
   <div className={styles.passwordField}>
     <Input
@@ -447,6 +511,7 @@ const [showCurrent, setShowCurrent] = useState(false);
     Forgot your current password?
   </Button>
 </Field>
+          )}
           <Field label="New password">
             <div className={styles.passwordField}>
               <Input
@@ -517,7 +582,7 @@ const [showCurrent, setShowCurrent] = useState(false);
 
           {pwSuccess && (
             <p className={styles.pwSuccess} role="status">
-              <Icon name="check" size={14} /> Password updated successfully.
+              <Icon name="check" size={14} /> Password saved. You can now log in with your email and password.
             </p>
           )}
 
@@ -526,9 +591,11 @@ const [showCurrent, setShowCurrent] = useState(false);
             disabled={saving || !formValid}
             loading={saving}
           >
-            Update password
+            {hasPassword ? "Update password" : "Set password"}
           </Button>
         </div>
+        </>
+        )}
       </Modal>
 
       {/* REPORT PDF PASSWORD — Coordinator and Cashier (one shared export password) */}
@@ -676,6 +743,17 @@ const [showCurrent, setShowCurrent] = useState(false);
           </p>
         )}
 
+        {hasPassword === false ? (
+          <div className={styles.passwordSection}>
+            <p className={styles.logoutHint}>
+              Your account doesn't have a password yet because you signed in with
+              Google. Set a password first so you can confirm it's really you.
+            </p>
+            <Button onClick={() => { closeModal(); setOpenModal("security"); }}>
+              Set a password
+            </Button>
+          </div>
+        ) : (
         <div className={styles.passwordSection}>
           <Field label="Confirm your password">
             <div className={styles.passwordField}>
@@ -727,6 +805,7 @@ const [showCurrent, setShowCurrent] = useState(false);
             Permanently delete my account
           </Button>
         </div>
+        )}
       </Modal>
     </div>
   );
